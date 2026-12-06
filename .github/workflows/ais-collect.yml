@@ -1,0 +1,41 @@
+name: AIS Collector (hourly)
+
+# Replaces the Railway 24/7 collector (stopped to save cost).
+# Runs one 15-minute AIS collection cycle per hour and saves
+# port_snapshots / port_history, exactly like collector.py did on Railway.
+# Free on a public repository.
+on:
+  schedule:
+    - cron: '35 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ais-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check secrets
+        env:
+          AISSTREAM_API_KEY: ${{ secrets.AISSTREAM_API_KEY }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          [ -n "$AISSTREAM_API_KEY" ] || { echo "::error::Repository secret AISSTREAM_API_KEY is not set"; exit 1; }
+          [ -n "$SUPABASE_SERVICE_KEY" ] || { echo "::error::Repository secret SUPABASE_SERVICE_ROLE_KEY is not set"; exit 1; }
+
+      - name: One AIS collection cycle (15 min)
+        env:
+          SUPABASE_URL: https://hmgbvqczmyjixkqbruzp.supabase.co
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          AISSTREAM_API_KEY: ${{ secrets.AISSTREAM_API_KEY }}
+        run: python -c "import asyncio, collector; asyncio.run(collector.collect_cycle(collector.get_supabase()))"
