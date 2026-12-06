@@ -2,7 +2,8 @@
 scripts/mjpi.py — MJPI (MTL Japan Port Activity Index) 산출 + 검증
 
 정의
-  대상   : 일본 주요 6항 (東京·横浜·川崎·名古屋·大阪·神戸) 합계 + 항만별 (+ 博多 참고)
+  대상   : 대표 지수 JP5 = 東京·横浜·名古屋·大阪·神戸 합계 (川崎는 PortWatch 추정 노이즈가 커서 제외,
+           MLIT 기준 6항 물량의 1% 미만). JP6·항만별은 비교·검증용.
   원자료 : IMF PortWatch 일별 추정치 — 컨테이너 수출입 물량(import_container+export_container, 톤)
            과 컨테이너선 입항 수(portcalls_container)
   산식   : 최근 28일 컨테이너 물량 합계 ÷ 직전 3개 연도 같은 28일 창의 평균 × 100
