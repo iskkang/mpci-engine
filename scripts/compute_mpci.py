@@ -163,8 +163,9 @@ def main() -> int:
     log.info("EconDB 매칭 %d/%d, 현재지수 산출 %d개, 미매칭: %s", len(rows), len(PORTS), with_idx, ", ".join(missing) or "없음")
 
     if not rows:
-        log.error("EconDB에서 감시 항만 데이터를 하나도 받지 못했습니다.")
-        return 1
+        # 항만 기본 행은 저장됐으므로 다음 단계(PortWatch 항만별)는 계속 돌게 0으로 끝낸다.
+        # 대신 워크플로 화면에 경고를 남긴다.
+        print("::warning::EconDB search에서 MPCI 원시값을 받지 못했습니다(403 차단 등). econdb_current_index 미갱신.")
     return 0
 
 
