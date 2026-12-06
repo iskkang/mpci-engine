@@ -1,11 +1,11 @@
 name: EconDB Port Congestion Collector
 
-# 매 시간 17분: due job 50개씩 처리
+# 30분마다(7분·37분): due job 50개씩 처리
 # 수동 실행: sync-ports / create-jobs / run-jobs 선택 가능
 
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '7,37 * * * *'
   workflow_dispatch:
     inputs:
       command:
