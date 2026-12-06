@@ -208,7 +208,10 @@ def main() -> int:
     sync_daily(sb, codes)
     daily = load_daily(sb, codes)
 
-    scopes = {"JP6": MAJOR6, **{c: [c] for c in codes}}
+    scopes = {"JP6": MAJOR6,
+              # 검증용 비교: 川崎 제외(소형·추정 노이즈), 東京+横浜 합산(도쿄만 내 귀속 혼선 확인)
+              "JP5": [c for c in MAJOR6 if c != "JPKWS"], "KEIHIN": ["JPTYO", "JPYOK"],
+              **{c: [c] for c in codes}}
     for scope, cs in scopes.items():
         series = combine(daily, cs) if all(daily[c] for c in cs) else {}
         idx = compute_index(series)
