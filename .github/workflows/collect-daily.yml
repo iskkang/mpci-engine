@@ -29,12 +29,12 @@ jobs:
       - name: PortWatch 지수
         run: python scripts/fetch_portwatch.py
         env:
-          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       - name: PortWatch 항만별
         run: python scripts/fetch_portwatch_ports.py
         env:
-          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           PORTWATCH_PORT_MAP:   ${{ secrets.PORTWATCH_PORT_MAP }}
 
@@ -50,7 +50,7 @@ jobs:
       - name: EconDB Region 지표 (region_index 등)
         run: python scripts/fetch_econdb_regions.py
         env:
-          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
   chokepoints:
@@ -66,13 +66,13 @@ jobs:
         run: python scripts/fetch_econdb_chokepoints.py
         continue-on-error: true   # ShipFinder 실패가 EconDB를 막지 않도록
         env:
-          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       - name: ShipFinder Hormuz 수집
         run: python scripts/fetch_shipfinder_hormuz.py
         continue-on-error: true
         env:
-          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
   anomaly:
@@ -88,5 +88,5 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python scripts/anomaly_detector.py
         env:
-          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}

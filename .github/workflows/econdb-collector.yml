@@ -57,7 +57,7 @@ jobs:
         if: steps.cmd.outputs.command == 'sync-ports'
         run: python scripts/econdb_collector.py sync-ports
         env:
-          SUPABASE_URL:              ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:              https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
       - name: create-jobs
@@ -69,7 +69,7 @@ jobs:
           fi
           python scripts/econdb_collector.py create-jobs $ARGS
         env:
-          SUPABASE_URL:              ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:              https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
       - name: run-jobs
@@ -79,5 +79,5 @@ jobs:
             --max-jobs ${{ github.event.inputs.max_jobs || '50' }} \
             --sleep-seconds 3
         env:
-          SUPABASE_URL:              ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL:              https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
