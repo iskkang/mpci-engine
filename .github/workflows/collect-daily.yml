@@ -44,6 +44,12 @@ jobs:
           SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           PORTWATCH_PORT_MAP:   ${{ secrets.PORTWATCH_PORT_MAP }}
+      # MJPI: 일본 주요 6항 활동 지수 (PortWatch 일별 → 평년 대비) + 국토교통성 월간 TEU로 검증
+      - name: MJPI 일본 항만 활동 지수
+        run: python scripts/mjpi.py
+        env:
+          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
   econdb-meta:
     name: EconDB Region Metrics
