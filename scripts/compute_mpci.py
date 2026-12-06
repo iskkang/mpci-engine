@@ -35,7 +35,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from api.mpci_core import compute_mpci  # noqa: E402
-from _econdb_http import BROWSER_HEADERS, ECONDB_BASE, ECONDB_LOCODE_ALIAS, normalize_locode  # noqa: E402
+from _econdb_http import BROWSER_HEADERS, ECONDB_BASE, ECONDB_LOCODE_ALIAS, WARMUP_URL, normalize_locode  # noqa: E402
 from collector import PORTS  # noqa: E402  (항만 정의만 사용, AIS 연결은 하지 않음)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -57,8 +57,21 @@ def num(v):
         return None
 
 
+class Blocked(Exception):
+    """EconDB WAF가 요청을 막음(403) — 같은 실행에서 더 시도해도 소용없음."""
+
+
+def warmup(client: httpx.Client) -> None:
+    """검색 페이지를 먼저 열어 쿠키를 받는다(브라우저와 같은 순서)."""
+    try:
+        r = client.get(WARMUP_URL, headers={"Accept": "text/html,application/xhtml+xml"})
+        log.info("EconDB warm-up %s, cookies=%s", r.status_code, list(client.cookies.keys()))
+    except Exception as e:  # noqa: BLE001
+        log.warning("EconDB warm-up 실패: %s", e)
+
+
 def search(client: httpx.Client, s: str = "", page_size: int = 100) -> list[dict]:
-    """search/ports 1페이지만 사용(2페이지 이상은 WAF 차단). 3회 재시도."""
+    """search/ports 1페이지만 사용(2페이지 이상은 WAF 차단). 403이면 즉시 Blocked."""
     params = {"page_size": page_size, "page": 1, "s": s, "sort_by": "global_trade desc", "fl": SEARCH_FL}
     for attempt in range(1, 4):
         try:
@@ -66,8 +79,12 @@ def search(client: httpx.Client, s: str = "", page_size: int = 100) -> list[dict
             if r.status_code == 429:
                 log.warning("EconDB 429 rate limit — 중단")
                 return []
+            if r.status_code == 403:
+                raise Blocked(f"403 Forbidden ({s or 'top list'})")
             r.raise_for_status()
             return r.json().get("response", {}).get("docs", []) or []
+        except Blocked:
+            raise
         except Exception as e:  # noqa: BLE001
             log.warning("search(%r) 실패 %d/3: %s", s, attempt, e)
             time.sleep(2 * attempt)
@@ -87,6 +104,8 @@ def main() -> int:
     # 2) EconDB 원시값
     docs: dict[str, dict] = {}
     with httpx.Client(headers=BROWSER_HEADERS, follow_redirects=True, timeout=30.0) as client:
+      warmup(client)
+      try:
         for d in search(client):
             if d.get("locode"):
                 docs[normalize_locode(d["locode"])] = d
@@ -103,6 +122,9 @@ def main() -> int:
                     docs[ec] = d
                     all_docs.append(d)
                     break
+      except Blocked as e:
+        log.error("EconDB가 검색 요청을 차단했습니다: %s — 이번 실행은 EconDB 현재지수를 갱신하지 않습니다.", e)
+        all_docs = list(docs.values())
 
     # 정규화 상수 검증용 분포 로그 (mpci_core: congestion 0~18, turnaround 0.5~5.0일 가정)
     for field in ("port_congestion", "delay_percent", "turnaround"):
