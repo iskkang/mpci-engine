@@ -90,3 +90,53 @@ def combine_final_mpci(
     wc, wp = FINAL_WEIGHTS_NOAIS
     final = current_f * wc + portwatch_f * wp
     return round(clamp(final, 0.0, 100.0), 1), "portwatch_history"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# v2 현재지수 (2026-12) — EconDB 위젯 데이터 기반
+#
+# EconDB search/ports(혼잡·지연·회항)가 GitHub Actions IP를 403으로 차단해
+# 위 v1 산식의 입력을 받을 수 없게 됨. 사용자 결정(2026-12-06)으로
+# Actions에서 받을 수 있는 위젯 데이터로 현재지수를 다시 정의한다.
+#
+#   야드 적체  50%  containers-in-terminal: 최근 완료 주의 야드 체류 TEU가
+#                    EconDB 계절 정상범위(min~max) 안 어디에 있는지 → 0~100
+#   선석 점유  30%  weekly-schedule-profile: 최근 7일 예정 선석 TEU / 전년 동기
+#                    → 0.8배 이하 0점, 1.4배 이상 100점 (초기 휴리스틱, 보정 필요)
+#   결항      20%  omissions: 최근 4주 결항 용량 비율 → 0%=0점, 25% 이상 100점
+#
+# 결측 항목은 남은 항목 가중치로 재배분. 야드·선석 둘 다 없으면 None.
+# ─────────────────────────────────────────────────────────────────────────────
+WIDGET_WEIGHTS = {"yard": 0.50, "berth": 0.30, "blank": 0.20}
+BERTH_RATIO_LOW, BERTH_RATIO_HIGH = 0.8, 1.4
+BLANK_PCT_FULL = 25.0
+
+
+def yard_score(total_teu, band_min, band_max):
+    if None in (total_teu, band_min, band_max) or band_max <= band_min:
+        return None
+    return clamp((total_teu - band_min) / (band_max - band_min) * 100.0, 0.0, 100.0)
+
+
+def berth_score(teu_7d, teu_7d_last_year):
+    if teu_7d is None or not teu_7d_last_year or teu_7d_last_year <= 0:
+        return None
+    ratio = teu_7d / teu_7d_last_year
+    return clamp((ratio - BERTH_RATIO_LOW) / (BERTH_RATIO_HIGH - BERTH_RATIO_LOW) * 100.0, 0.0, 100.0)
+
+
+def blank_score(blank_pct):
+    if blank_pct is None:
+        return None
+    return clamp(blank_pct / BLANK_PCT_FULL * 100.0, 0.0, 100.0)
+
+
+def compute_mpci_widget(yard=None, berth=None, blank=None) -> tuple[float | None, str]:
+    """0~100 점수 3개(None 허용) → (현재지수, 사용 항목). 야드·선석 둘 다 없으면 (None, '')."""
+    parts = {"yard": yard, "berth": berth, "blank": blank}
+    if parts["yard"] is None and parts["berth"] is None:
+        return None, ""
+    used = {k: v for k, v in parts.items() if v is not None}
+    wsum = sum(WIDGET_WEIGHTS[k] for k in used)
+    value = sum(WIDGET_WEIGHTS[k] * v for k, v in used.items()) / wsum
+    return round(clamp(value, 0.0, 100.0), 1), "+".join(used)
