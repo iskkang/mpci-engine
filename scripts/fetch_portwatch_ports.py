@@ -7,6 +7,9 @@ current delay/dwell signal, and AIS remains a supplemental queue signal.
 
 import logging
 import math
+import random
+import re
+from email.utils import parsedate_to_datetime
 import os
 import time
 from collections import defaultdict
@@ -53,6 +56,51 @@ PERIOD_DAYS = int(os.getenv("MPCI_PERIOD_DAYS", "14"))
 MAX_MATCH_DISTANCE_KM = float(os.getenv("PORTWATCH_MATCH_MAX_KM", "125"))
 REQUEST_SLEEP_SECONDS = float(os.getenv("PORTWATCH_REQUEST_SLEEP_SECONDS", "0.25"))
 
+
+MAX_RETRIES = 5
+RETRIES = 0
+NEXT_REQUEST = 0.0
+# Conservative pacing: actual ArcGIS RU cost is not exposed consistently.
+REQUEST_INTERVAL = max(2.0, REQUEST_SLEEP_SECONDS)
+
+def request_json(client, url, params):
+    global RETRIES, NEXT_REQUEST
+    for attempt in range(MAX_RETRIES + 1):
+        time.sleep(max(0, NEXT_REQUEST - time.monotonic()))
+        NEXT_REQUEST = time.monotonic() + REQUEST_INTERVAL
+        resp = client.get(url, params={**params, "returnGeometry": "false"})
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        error = data.get("error") or {}
+        if resp.status_code != 429 and str(error.get("code")) != "429":
+            resp.raise_for_status()
+            if error:
+                raise RuntimeError(error)
+            if "features" not in data:
+                raise RuntimeError("Missing features in PortWatch response")
+            return data
+        if attempt == MAX_RETRIES:
+            raise RuntimeError("PortWatch rate limit retries exhausted")
+        delay = 65.0
+        raw = resp.headers.get("Retry-After")
+        if raw:
+            try:
+                delay = max(delay, float(raw) + 5)
+            except ValueError:
+                delay = max(delay, (parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds() + 5)
+        for key in ("retryAfter", "retry_after", "retryAfterSeconds"):
+            try:
+                delay = max(delay, float(error.get(key, data.get(key, 0))) + 5)
+            except (TypeError, ValueError):
+                pass
+        for match in re.finditer(r"(\d+)\s*(seconds?|secs?|minutes?)", str(error), re.I):
+            delay = max(delay, int(match[1]) * (60 if match[2].lower().startswith("min") else 1) + 5)
+        delay = max(delay, 2 ** attempt * 5) + random.uniform(0, 3)
+        RETRIES += 1
+        logger.warning("PortWatch 429 retry %s/%s in %.1fs", attempt + 1, MAX_RETRIES, delay)
+        time.sleep(delay)
 
 def get_supabase() -> Client:
     return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
@@ -125,11 +173,7 @@ def fetch_catalog() -> list[dict]:
                 "resultRecordCount": PAGE_SIZE,
                 "resultOffset": offset,
             }
-            resp = client.get(CATALOG_URL, params=params)
-            resp.raise_for_status()
-            data = resp.json()
-            if data.get("error"):
-                raise RuntimeError(data["error"])
+            data = request_json(client, CATALOG_URL, params)
             features = data.get("features", [])
             for feature in features:
                 attr = feature.get("attributes") or {}
@@ -165,8 +209,8 @@ def build_catalog_indexes(catalog: list[dict]) -> tuple[dict[str, dict], dict[st
     by_locode: dict[str, dict] = {}
     for row in catalog:
         locode = normalize_code(row.get("LOCODE"))
-        if locode and locode not in by_locode:
-            by_locode[locode] = row
+        if locode:
+            by_locode[locode] = row if locode not in by_locode else None
     return by_portid, by_locode
 
 
@@ -181,43 +225,17 @@ def resolve_port(
     if not code:
         return None
 
-    if code in manual_map and manual_map[code] in by_portid:
-        row = by_portid[manual_map[code]]
-        return make_map_row(snapshot, row, "manual", 1.0, None)
-
-    if code in by_locode:
-        row = by_locode[code]
-        return make_map_row(snapshot, row, "locode", 1.0, None)
-
-    lat = snapshot.get("lat")
-    lon = snapshot.get("lon")
-    best: tuple[float, dict, float | None, float] | None = None
-    for row in catalog:
-        dist = None
-        dist_score = 0.0
-        if lat is not None and lon is not None and row.get("lat") is not None and row.get("lon") is not None:
-            dist = haversine_km(float(lat), float(lon), float(row["lat"]), float(row["lon"]))
-            if dist > MAX_MATCH_DISTANCE_KM:
-                continue
-            dist_score = max(0.0, 1.0 - dist / MAX_MATCH_DISTANCE_KM)
-
-        n_score = name_score(snapshot.get("port_name"), row.get("portname"))
-        score = dist_score * 0.75 + n_score * 0.25 if dist is not None else n_score
-        if best is None or score > best[0]:
-            best = (score, row, dist, n_score)
-
-    if best is None or best[0] < 0.35:
-        logger.warning("No PortWatch match for %s (%s)", code, snapshot.get("port_name"))
+    row = by_locode.get(code)
+    if not row:
+        logger.warning("Unverified or ambiguous LOCODE %s; skipping", code)
         return None
-    # 퍼지(좌표+이름) 매칭은 오매핑 위험이 있으므로 항상 눈에 띄게 경고.
-    # 신뢰가 필요한 항만은 build_portwatch_map.py 로 PORTWATCH_PORT_MAP 을 고정할 것.
-    logger.warning(
-        "FUZZY match used for %s (%s) -> portid=%s score=%.3f dist=%s km. "
-        "검수 권장: PORTWATCH_PORT_MAP 으로 고정하세요.",
-        code, snapshot.get("port_name"), best[1].get("portid"), best[0],
-        f"{best[2]:.1f}" if best[2] is not None else "n/a",
-    )
-    return make_map_row(snapshot, best[1], "geo_name", best[0], best[2])
+    if code in manual_map and manual_map[code] != row["portid"]:
+        logger.warning("Manual map conflicts with catalog for %s: %s vs %s", code, manual_map[code], row["portid"])
+        return None
+    if code == "SGSIN" and "serangoon" in str(row.get("portname", "")).lower():
+        logger.warning("Singapore Serangoon mapping requires independent validation")
+        return None
+    return make_map_row(snapshot, row, "locode", 1.0, None)
 
 
 def make_map_row(
@@ -259,11 +277,7 @@ def fetch_daily_for_port(client: httpx.Client, port_code: str, portid: str, star
             "resultRecordCount": PAGE_SIZE,
             "resultOffset": offset,
         }
-        resp = client.get(DAILY_URL, params=params)
-        resp.raise_for_status()
-        data = resp.json()
-        if data.get("error"):
-            raise RuntimeError(data["error"])
+        data = request_json(client, DAILY_URL, params)
 
         features = data.get("features", [])
         for feature in features:
@@ -317,6 +331,7 @@ def fetch_stored_daily(supabase: Client, port_codes: list[str]) -> dict[str, lis
             .in_("port_code", port_codes)
             .gte("recorded_date", cutoff)
             .order("recorded_date", desc=False)
+            .order("port_code")
             .range(start, start + PAGE_SIZE - 1)
             .execute()
         )
@@ -464,24 +479,66 @@ def main() -> None:
                 row["port_code"], row["portwatch_portid"], row["portwatch_name"],
                 row["match_method"], row["match_score"], row["distance_km"],
             )
-    upsert_chunks(supabase, "portwatch_port_map", map_rows, "port_code")
-
-    start_date = date.today() - timedelta(days=LOOKBACK_DAYS)
-    daily_rows = []
+    counts = defaultdict(int)
+    for row in map_rows:
+        counts[row["portwatch_portid"]] += 1
+    map_rows = [row for row in map_rows if counts[row["portwatch_portid"]] == 1]
+    today = datetime.now(timezone.utc).date()
+    cutoff = today - timedelta(days=LOOKBACK_DAYS)
+    successful = []
+    failed = len(snapshots) - len(map_rows)
+    inserted = updated = 0
     with httpx.Client(timeout=60) as client:
         for row in map_rows:
-            fetched = fetch_daily_for_port(
-                client, row["port_code"], row["portwatch_portid"], start_date
-            )
-            daily_rows.extend(fetched)
-            logger.info("Fetched %s PortWatch daily rows for %s.", len(fetched), row["port_code"])
-            time.sleep(REQUEST_SLEEP_SECONDS)
-    upsert_chunks(supabase, "portwatch_port_daily", daily_rows, "port_code,recorded_date")
-    logger.info("Upserted %s PortWatch port daily rows.", len(daily_rows))
-
-    daily_by_port = fetch_stored_daily(supabase, [row["port_code"] for row in map_rows])
-    update_snapshot_indices(supabase, snapshots, map_rows, daily_by_port)
-    logger.info("fetch_portwatch_ports.py completed successfully.")
+            code, pid = row["port_code"], row["portwatch_portid"]
+            try:
+                existing = []
+                offset = 0
+                while True:
+                    batch = supabase.table("portwatch_port_daily").select(
+                        "recorded_date,portwatch_portid,updated_at"
+                    ).eq("port_code", code).gte("recorded_date", cutoff.isoformat()).order(
+                        "recorded_date"
+                    ).range(offset, offset + PAGE_SIZE - 1).execute().data or []
+                    existing.extend(batch)
+                    if len(batch) < PAGE_SIZE:
+                        break
+                    offset += PAGE_SIZE
+                if any(x["portwatch_portid"] != pid for x in existing):
+                    raise RuntimeError("Stored mapping differs; manual migration required")
+                dates = {date.fromisoformat(str(x["recorded_date"])[:10]) for x in existing}
+                latest = max(dates) if dates else None
+                start = max(cutoff, latest - timedelta(days=6)) if latest else cutoff
+                # Recover historical internal gaps without silently abandoning them.
+                if dates:
+                    gaps = [min(dates) + timedelta(days=i) for i in range((latest-min(dates)).days+1) if min(dates)+timedelta(days=i) not in dates]
+                    if gaps:
+                        start = min(start, min(gaps))
+                fetched = fetch_daily_for_port(client, code, pid, start)
+                unique = {}
+                for item in fetched:
+                    d = date.fromisoformat(str(item["recorded_date"])[:10])
+                    if d < start or d > today:
+                        raise RuntimeError("Unexpected observation date")
+                    item["recorded_date"] = d.isoformat()
+                    unique[d] = item
+                if not unique:
+                    raise RuntimeError("No observations returned")
+                upsert_chunks(supabase, "portwatch_port_daily", list(unique.values()), "port_code,recorded_date")
+                upsert_chunks(supabase, "portwatch_port_map", [row], "port_code")
+                stored = fetch_stored_daily(supabase, [code])
+                update_snapshot_indices(supabase, snapshots, [row], stored)
+                inserted += len(set(unique) - dates)
+                updated += len(set(unique) & dates)
+                successful.append(code)
+                latest = max(dates | set(unique))
+                logger.info("Port %s latest=%s lag_days=%s new=%s refreshed=%s", code, latest, (today-latest).days, len(set(unique)-dates), len(set(unique)&dates))
+            except Exception:
+                failed += 1
+                logger.exception("Port %s failed; continuing", code)
+    logger.info("PortWatch summary target=%s success=%s failed=%s new=%s refreshed=%s retries=%s", len(snapshots), len(successful), failed, inserted, updated, RETRIES)
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
