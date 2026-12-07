@@ -44,7 +44,7 @@ class PortWatchTests(unittest.TestCase):
             {"recorded_date": date.today().isoformat(), "portwatch_portid": "p2"}
         ]
         snapshots = [{"port_code": "A"}, {"port_code": "B"}]
-        mappings = [{"port_code": "A", "portwatch_portid": "p1"}, {"port_code": "B", "portwatch_portid": "p2"}]
+        mappings = [pw.make_map_row(snapshot, {"portid": pid, "portname": snapshot["port_code"], "LOCODE": snapshot["port_code"]}, "locode", 1.0, None) for snapshot, pid in zip(snapshots, ("p1", "p2"))]
         item = {"recorded_date": date.today().isoformat(), "port_code": "B", "portwatch_portid": "p2"}
         with patch.object(pw, "get_supabase", return_value=db), patch.object(pw, "fetch_snapshot_ports", return_value=snapshots), patch.object(pw, "fetch_catalog", return_value=[]), patch.object(pw, "resolve_port", side_effect=mappings), patch.object(pw, "fetch_daily_for_port", return_value=[item.copy(), item.copy()]) as fetch, patch.object(pw, "upsert_chunks") as upsert, patch.object(pw, "fetch_stored_daily", return_value={}), patch.object(pw, "update_snapshot_indices"):
             with self.assertRaises(SystemExit):
