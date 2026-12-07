@@ -17,7 +17,7 @@ class PortWatchTests(unittest.TestCase):
 
     def check_retry(self, response):
         client = MagicMock()
-        client.get.side_effect = [response, httpx.Response(200, json={"features": []})]
+        client.get.side_effect = [response, httpx.Response(200, json={"features": []}, request=httpx.Request("GET", "https://example.com"))]
         with patch.object(pw.time, "sleep") as sleep:
             self.assertEqual(pw.request_json(client, "https://example.com", {}), {"features": []})
         self.assertEqual(pw.RETRIES, 1)
