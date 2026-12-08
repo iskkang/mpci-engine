@@ -204,8 +204,10 @@ def test_mjpi_reproducible_from_database(store, seeded, mock):
 def test_rate_limits_and_network_faults_over_http(store, seeded, mock):
     sql = seeded
     mock.add_faults("catalog", {"type": "json429"})
+    # first daily request: three different failures, succeeds on its 4th (last allowed) attempt
     mock.add_faults("daily", {"type": "http429", "retry_after": "not-a-number"}, {"type": "connect"},
-                    {"type": "http5xx", "status": 502}, {"type": "json500"}, {"type": "html200"})
+                    {"type": "http5xx", "status": 502})
+    mock.add_faults("daily:port1065", {"type": "json500"}, {"type": "html200"})
     codes, client = run_all(store)
     assert codes == (0, 0, 0)
     status, summary = run_summary(sql, "portwatch_collect")
