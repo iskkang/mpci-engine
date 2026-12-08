@@ -1,0 +1,76 @@
+name: Regression tests
+
+# Unit tests (no network) + integration tests on a throwaway Postgres 16 + PostgREST.
+# Runs on every pull request and on pushes to main and the fix branch.
+# Production credentials are never exposed to these jobs.
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'fix/portwatch-resilience']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest tests/unit -q -ra --junitxml=test-reports/unit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: unit-test-report, path: test-reports/ }
+
+  integration:
+    name: Integration tests (isolated Postgres + PostgREST)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mpci_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      MPCI_INTEGRATION: '1'
+      MPCI_TEST_PG_DSN: postgresql://postgres:postgres@localhost:5432/mpci_test
+      MPCI_TEST_POSTGREST_URL: http://127.0.0.1:3000
+      MPCI_TEST_JWT_SECRET: ci-only-secret-for-a-disposable-postgrest-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install -r requirements-dev.txt
+      - name: Apply repository schema to the throwaway database
+        run: tests/integration/apply_schema.sh "$MPCI_TEST_PG_DSN"
+      - name: Start PostgREST
+        run: |
+          docker run -d --name postgrest --network host \
+            -e PGRST_DB_URI=postgres://authenticator:authenticator@localhost:5432/mpci_test \
+            -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
+            -e PGRST_JWT_SECRET="$MPCI_TEST_JWT_SECRET" -e PGRST_SERVER_PORT=3000 \
+            postgrest/postgrest:v12.2.3
+          for i in $(seq 1 40); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 1; done
+          curl -sf -o /dev/null http://127.0.0.1:3000/ && echo "PostgREST is up"
+      - name: Integration tests
+        run: python -m pytest tests/integration -v -ra --junitxml=test-reports/integration.xml
+      - name: PostgREST log
+        if: always()
+        run: docker logs postgrest 2>&1 | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: integration-test-report, path: test-reports/ }
