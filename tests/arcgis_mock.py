@@ -24,21 +24,31 @@ import httpx
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 WHERE_RE = re.compile(r"portid='([^']+)' AND date >= '(\d{4}-\d{2}-\d{2})' AND date <= '(\d{4}-\d{2}-\d{2})'")
 
-CATALOG = [
-    {"portid": "port1305", "portname": "Tokyo", "LOCODE": "JPTYO", "ISO3": "JPN", "country": "Japan"},
-    {"portid": "port1417", "portname": "Yokohama", "LOCODE": "JPYOK", "ISO3": "JPN", "country": "Japan"},
-    {"portid": "port555", "portname": "Kawasaki", "LOCODE": "JPKWS", "ISO3": "JPN", "country": "Japan"},
-    {"portid": "port786", "portname": "Nagoya", "LOCODE": "JPNGO", "ISO3": "JPN", "country": "Japan"},
-    {"portid": "port862", "portname": "Osaka", "LOCODE": "JPOSA;JPSAK", "ISO3": "JPN", "country": "Japan"},
-    {"portid": "port581", "portname": "Kobe", "LOCODE": "JPUKB", "ISO3": "JPN", "country": "Japan"},
-    {"portid": "port1065", "portname": "Busan", "LOCODE": "KRPUS", "ISO3": "KOR", "country": "Korea"},
-    {"portid": "port1114", "portname": "Rotterdam", "LOCODE": "NLRTM", "ISO3": "NLD", "country": "Netherlands"},
-    {"portid": "port664", "portname": "Los Angeles-Long Beach", "LOCODE": "USLAX", "ISO3": "USA", "country": "US"},
-    {"portid": "port1182", "portname": "Serangoon Harbor", "LOCODE": "SGSIN", "ISO3": "SGP", "country": "Singapore"},
-    {"portid": "port900", "portname": "Dup A", "LOCODE": "CNSHA", "ISO3": "CHN", "country": "China"},
-    {"portid": "port901", "portname": "Dup B", "LOCODE": "CNSHA", "ISO3": "CHN", "country": "China"},
+CATALOG = [  # mirrors the real catalog's quirks (space in LOCODE, legacy codes, shared LOCODEs)
+    {"portid": "port1305", "portname": "Tokyo", "LOCODE": "JP TYO", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port1417", "portname": "Yokohama", "LOCODE": "JP YOK", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port555", "portname": "Kawasaki", "LOCODE": "JP KWS", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port786", "portname": "Nagoya", "LOCODE": "JP NGO", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port862", "portname": "Osaka", "LOCODE": "JP OSA;JP SAK", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port581", "portname": "Kobe", "LOCODE": "JP UKB", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port439", "portname": "Hakata", "LOCODE": "JP HTD", "ISO3": "JPN", "country": "Japan"},
+    {"portid": "port1065", "portname": "Busan", "LOCODE": "KR PUS", "ISO3": "KOR", "country": "Korea"},
+    {"portid": "port1114", "portname": "Rotterdam", "LOCODE": "NL RTM", "ISO3": "NLD", "country": "Netherlands"},
+    {"portid": "port664", "portname": "Los Angeles-Long Beach", "LOCODE": "US LAX", "ISO3": "USA", "country": "US"},
+    {"portid": "port815", "portname": "New York-New Jersey", "LOCODE": None, "ISO3": "USA", "country": "US"},
+    {"portid": "port1188", "portname": "Shanghai", "LOCODE": "CN SGH", "ISO3": "CHN", "country": "China"},
+    {"portid": "port2027", "portname": "Shanghai (Yangshan)", "LOCODE": None, "ISO3": "CHN", "country": "China"},
+    {"portid": "port824", "portname": "Ningbo", "LOCODE": "CN NBO", "ISO3": "CHN", "country": "China"},
+    {"portid": "port1069", "portname": "Qingdao Port", "LOCODE": "CN QDG", "ISO3": "CHN", "country": "China"},
+    {"portid": "port776", "portname": "Mumbai-Jawaharlal Nehru (Nhava Sheva)", "LOCODE": "IN BOM", "ISO3": "IND",
+     "country": "India"},
+    {"portid": "port1182", "portname": "Serangoon Harbor", "LOCODE": "SG SIN", "ISO3": "SGP", "country": "Singapore"},
+    {"portid": "port1201", "portname": "Singapore", "LOCODE": "SG SIN", "ISO3": "SGP", "country": "Singapore"},
+    {"portid": "port892", "portname": "Pelabuhan Sungai Udang", "LOCODE": "MY PKG", "ISO3": "MYS", "country": "Malaysia"},
+    {"portid": "port960", "portname": "Port Klang", "LOCODE": "MY PKG", "ISO3": "MYS", "country": "Malaysia"},
+    {"portid": "port900", "portname": "Dup A", "LOCODE": "XX DUP", "ISO3": "XXX", "country": "Test"},
+    {"portid": "port901", "portname": "Dup B", "LOCODE": "XX DUP", "ISO3": "XXX", "country": "Test"},
 ]
-# JPHKT intentionally absent (unmapped).
 
 
 def to_epoch_ms(d: date) -> int:

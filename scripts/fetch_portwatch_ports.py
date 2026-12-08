@@ -22,6 +22,7 @@ sys.path.insert(0, ROOT)
 from api.mpci_core import combine_final_mpci  # noqa: E402
 from portwatch.collect import mpci_watchlist  # noqa: E402
 from portwatch.config import ConfigError, Settings  # noqa: E402
+from portwatch.manual_map import ALIASES  # noqa: E402
 from portwatch.mapping import VERIFIED_METHODS, normalize_code  # noqa: E402
 from portwatch.mpci_index import calculate  # noqa: E402
 from portwatch.runtime import (EXIT_FATAL, EXIT_LOCKED, EXIT_OK, Lease, LockLost,  # noqa: E402
@@ -48,10 +49,12 @@ def compute_updates(store, settings: Settings, today, watch) -> tuple[list[tuple
         quality = {"portwatch_checked_at": stamp}
         mapping = verified.get(code)
         if not mapping:
-            quality["portwatch_quality_status"] = "unmapped"
+            label = f"alias:{ALIASES[code]}" if code in ALIASES else "unmapped"
+            quality["portwatch_quality_status"] = label
             updates.append((snap["port_code"], quality))
-            counts["unmapped"] = counts.get("unmapped", 0) + 1
-            ports[code] = {"status": "unmapped"}
+            key = "alias" if code in ALIASES else "unmapped"
+            counts[key] = counts.get(key, 0) + 1
+            ports[code] = {"status": label}
             continue
         pid = str(mapping["portwatch_portid"])
         rows = [r for r in daily.get(code, []) if str(r.get("portwatch_portid")) == pid]

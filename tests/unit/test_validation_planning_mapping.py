@@ -159,13 +159,27 @@ def test_parse_helpers():
 
 
 def test_resolution_rules():
-    codes = ["JPTYO", "JPOSA", "JPHKT", "CNSHA", "SGSIN"]
+    codes = ["JPTYO", "JPOSA", "JPHKT", "CNSHA", "SGSIN", "XXDUP"]
     res = resolve_from_catalog(codes, CATALOG, {})
-    assert res["JPTYO"].status == "mapped" and res["JPTYO"].portid == "port1305"
+    assert res["JPTYO"].status == "mapped" and res["JPTYO"].portid == "port1305"   # "JP TYO" normalized
     assert res["JPOSA"].portid == "port862"                    # multi-code LOCODE field
-    assert res["JPHKT"].status == "unmapped"
-    assert res["CNSHA"].status == "ambiguous"
-    assert res["SGSIN"].status == "rejected"
+    assert res["JPHKT"].status == "unmapped"                   # catalog uses "JP HTD"
+    assert res["CNSHA"].status == "unmapped"                   # catalog uses "CN SGH"
+    assert res["SGSIN"].status == "ambiguous"                  # Singapore + Serangoon share "SG SIN"
+    assert res["XXDUP"].status == "ambiguous"
+
+
+def test_serangoon_only_match_is_rejected():
+    serangoon = [r for r in CATALOG if r["portid"] == "port1182"]
+    assert resolve_from_catalog(["SGSIN"], serangoon, {})["SGSIN"].status == "rejected"
+
+
+def test_reviewed_map_resolves_against_catalog():
+    from portwatch.manual_map import REVIEWED_PORT_MAP
+    res = resolve_from_catalog(list(REVIEWED_PORT_MAP), CATALOG, REVIEWED_PORT_MAP)
+    names = {c: r.name for c, r in res.items()}
+    assert all(r.status == "mapped" and r.method == "manual" for r in res.values()), res
+    assert names["SGSIN"] == "Singapore" and names["MYPKG"] == "Port Klang" and names["CNSHA"] == "Shanghai"
 
 
 def test_manual_map_rules():

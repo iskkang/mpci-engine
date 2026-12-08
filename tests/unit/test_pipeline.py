@@ -18,7 +18,8 @@ TODAY = date(2026, 12, 9)
 END = date(2026, 12, 4)
 SNAPSHOTS = ["JPTYO", "JPYOK", "JPNGO", "KRPUS", "NLRTM", "USLAX", "USLGB", "CNSHA", "SGSIN"]
 MAPPED = {"JPTYO": "port1305", "JPYOK": "port1417", "JPKWS": "port555", "JPNGO": "port786", "JPOSA": "port862",
-          "JPUKB": "port581", "KRPUS": "port1065", "NLRTM": "port1114", "USLAX": "port664"}
+          "JPUKB": "port581", "JPHKT": "port439", "KRPUS": "port1065", "NLRTM": "port1114", "USLAX": "port664",
+          "CNSHA": "port1188", "SGSIN": "port1201"}
 
 
 @pytest.fixture(autouse=True)
@@ -70,8 +71,10 @@ def test_fresh_pipeline_collects_each_port_once_and_publishes(fresh):
     rep = last_report(store, "portwatch_collect")
     status = {p["port"]: p["status"] for p in rep["ports"]}
     assert all(status[c] == "ok" for c in MAPPED)
-    assert status["JPHKT"] == "unmapped" and status["CNSHA"] == "ambiguous"
-    assert status["SGSIN"] == "rejected" and status["USLGB"] == "unmapped"
+    assert status["USLGB"] == "alias"
+    assert store.port_map["SGSIN"]["portwatch_name"] == "Singapore"            # not Serangoon Harbor
+    assert store.port_map["CNSHA"]["match_method"] == "manual"
+    assert store.snapshots["USLGB"]["portwatch_quality_status"] == "alias:USLAX"
     # no duplicate collection: catalog once, each portid exactly one range
     assert mock.count("catalog") == 1
     for code, pid in MAPPED.items():
@@ -110,7 +113,7 @@ def test_idempotent_repeated_execution(fresh):
     second = mock.requests[n:]
     assert all(r["kind"] == "daily" for r in second)                 # no catalog refetch
     assert len(second) == len(MAPPED)                                 # one tail request per mapped port
-    assert len(store.validation) == len(calc.scopes()) - 1           # JPHKT has no data -> no validation row
+    assert len(store.validation) == len(calc.scopes())               # one row per scope per day
 
 
 # ── gaps ─────────────────────────────────────────────────────────────────
@@ -311,10 +314,31 @@ def test_stored_rows_with_other_portid_are_not_mixed(fresh):
 
 def test_legacy_fuzzy_mapping_is_retired(fresh):
     store, mock = fresh
-    store.port_map["CNSHA"] = {"port_code": "CNSHA", "portwatch_portid": "port1188", "match_method": "geo_name",
+    store.port_map["USLGB"] = {"port_code": "USLGB", "portwatch_portid": "port664", "match_method": "geo_name",
                                "is_active": True, "updated_at": "2026-12-01"}
     run_all(store, mock)
-    assert store.port_map["CNSHA"]["is_active"] is False
+    assert store.port_map["USLGB"]["is_active"] is False
+
+
+def test_reviewed_remap_supersedes_old_portid_rows(fresh):
+    store, mock = fresh
+    # legacy code stored Serangoon Harbor (port1182) under SGSIN with a "locode" match
+    store.port_map["SGSIN"] = {"port_code": "SGSIN", "portwatch_portid": "port1182", "match_method": "locode",
+                               "is_active": True, "updated_at": "2026-12-08"}
+    for i in range(500):
+        d = (END - timedelta(days=i)).isoformat()
+        store.daily[("SGSIN", d)] = {"port_code": "SGSIN", "portwatch_portid": "port1182", "recorded_date": d,
+                                     "portcalls_container": 1, "import_container": 1.0, "export_container": 1.0}
+    codes, _ = run_all(store, mock)
+    assert codes == (0, 0, 0)
+    assert store.port_status["SGSIN"]["last_status"] == "ok"
+    window = [r for (c, d), r in store.daily.items() if c == "SGSIN" and d >= (TODAY - timedelta(days=400)).isoformat()]
+    assert window and all(r["portwatch_portid"] == "port1201" for r in window)
+    assert store.port_map["SGSIN"]["portwatch_portid"] == "port1201"
+    assert store.snapshots["SGSIN"]["portwatch_quality_status"] == "ok"
+    assert store.snapshots["SGSIN"]["portwatch_recent_activity"] > 1   # computed from port1201, not the old rows
+    rep = [p for p in last_report(store, "portwatch_collect")["ports"] if p["port"] == "SGSIN"][0]
+    assert any(i["kind"] == "superseded_portid" for i in rep["issues"])
 
 
 def test_snapshot_write_failure_reported(fresh, env):
@@ -330,5 +354,4 @@ def test_health_ok_on_clean_run(fresh, env):
     store, mock = fresh
     run_all(store, mock)
     code, errors, warnings = pipeline_health.evaluate(str(env / "reports"))
-    assert code == 0 and errors == []
-    assert any("JPHKT" in w for w in warnings)
+    assert code == 0 and errors == [] and warnings == []

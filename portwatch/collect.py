@@ -20,6 +20,7 @@ from . import mjpi_calc
 from .client import PortWatchClient, PortWatchError
 from .config import Settings
 from .dates import daterange, normalize_obs_date
+from .manual_map import ALIASES, REVIEWED_PORT_MAP
 from .mapping import Resolution, normalize_code, parse_manual_map, resolve_from_catalog, resolve_from_stored
 from .planning import plan_ranges
 from .runtime import LockLost
@@ -46,6 +47,11 @@ def mpci_watchlist(raw: str | None) -> set[str] | None:
     if raw:
         return {normalize_code(p) for p in raw.split(",") if p.strip()}
     return set(DEFAULT_MPCI_WATCHLIST)
+
+
+def effective_manual_map(raw: str | None) -> dict[str, str]:
+    """Reviewed in-code mappings, overridden by the PORTWATCH_PORT_MAP secret."""
+    return {**REVIEWED_PORT_MAP, **parse_manual_map(raw)}
 
 
 @dataclass
@@ -99,7 +105,7 @@ def _iso_now() -> str:
 def resolve_mappings(store, client: PortWatchClient, targets: list[Target], settings: Settings,
                      manual_raw: str | None, status_rows: dict, today: date) -> tuple[dict[str, Resolution], bool]:
     codes = [t.port_code for t in targets]
-    manual = parse_manual_map(manual_raw)
+    manual = effective_manual_map(manual_raw)
     stored = store.load_port_map()
     resolved = resolve_from_stored(codes, stored, manual)
     refresh_before = today - timedelta(days=settings.catalog_refresh_days)
@@ -132,8 +138,8 @@ def resolve_mappings(store, client: PortWatchClient, targets: list[Target], sett
     # stored series would silently switch ports otherwise.
     for code, res in fresh.items():
         old = stored.get(code)
-        if res.status == "mapped" and old and old.get("is_active") and old.get("match_method") in ("locode", "manual") \
-                and str(old.get("portwatch_portid")) != res.portid:
+        if res.status == "mapped" and res.method != "manual" and old and old.get("is_active") \
+                and old.get("match_method") in ("locode", "manual") and str(old.get("portwatch_portid")) != res.portid:
             fresh[code] = Resolution(code, "conflict",
                                      reason=f"catalog now maps to {res.portid}, stored {old.get('portwatch_portid')}")
     mapped_rows = [r.map_row() for r in fresh.values() if r.status == "mapped"]
@@ -154,9 +160,17 @@ def collect_port(store, client: PortWatchClient, target: Target, res: Resolution
         existing = store.load_daily([target.port_code], target.required_start, DAILY_COLUMNS).get(target.port_code, [])
         other = {str(r.get("portwatch_portid")) for r in existing} - {res.portid}
         if other:
-            out.status, out.error_kind = "mapping_conflict", "mapping_conflict"
-            out.error = f"stored rows use portid {sorted(other)}, mapping says {res.portid}; manual migration required"
-            return out
+            if res.method == "manual":
+                # Human-reviewed remap: old-portid rows are ignored here and overwritten inside the
+                # required window; every index filters by the mapped portid.
+                out.issues.append({"port_code": target.port_code, "kind": "superseded_portid", "date": None,
+                                   "detail": f"{sum(str(r.get('portwatch_portid')) in other for r in existing)} rows "
+                                             f"under {sorted(other)} replaced by {res.portid}"})
+                existing = [r for r in existing if str(r.get("portwatch_portid")) == res.portid]
+            else:
+                out.status, out.error_kind = "mapping_conflict", "mapping_conflict"
+                out.error = f"stored rows use portid {sorted(other)}, mapping says {res.portid}; manual migration required"
+                return out
         present, complete = set(), set()
         for r in existing:
             d = normalize_obs_date(r["recorded_date"])
@@ -294,11 +308,14 @@ def run_collection(store, client: PortWatchClient, *, settings: Settings, today:
     except PortWatchError as exc:
         log.error("catalog request failed (%s); continuing with stored verified mappings only", exc)
         resolutions = resolve_from_stored([t.port_code for t in targets], store.load_port_map(),
-                                          parse_manual_map(manual_map))
+                                          effective_manual_map(manual_map))
 
     for target in targets:
         res = resolutions.get(target.port_code) or Resolution(target.port_code, "unmapped", reason="catalog unavailable")
-        if res.status != "mapped":
+        if target.port_code in ALIASES:
+            o = PortOutcome(target.port_code, status="alias", error_kind="alias",
+                            error=f"covered by {ALIASES[target.port_code]} (same PortWatch port); not collected separately")
+        elif res.status != "mapped":
             o = PortOutcome(target.port_code, status=res.status, error_kind="mapping", error=res.reason)
         elif not client.wait_for_probe():
             o = PortOutcome(target.port_code, status="failed", portid=res.portid,

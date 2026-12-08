@@ -16,7 +16,7 @@ from fakes import FakeClock
 
 TODAY = date(2026, 12, 9)
 END = date(2026, 12, 4)
-SNAPSHOTS = ["JPTYO", "JPYOK", "JPNGO", "KRPUS", "NLRTM", "USLAX", "CNSHA"]
+SNAPSHOTS = ["JPTYO", "JPYOK", "JPNGO", "KRPUS", "NLRTM", "USLAX", "USLGB", "CNSHA", "SGSIN"]
 DAILY_COLS = ("port_code, portwatch_portid, recorded_date, portcalls, portcalls_container, portcalls_dry_bulk, "
               "portcalls_general_cargo, portcalls_roro, portcalls_tanker, portcalls_cargo, import_total, "
               "export_total, import_container, export_container")
@@ -91,7 +91,9 @@ def test_full_pipeline_on_postgrest_and_idempotent_rerun(store, seeded, mock):
     pub = sql("SELECT obs_date, gate_status, baseline_years, calc_version FROM mjpi_publication WHERE scope='JP5'")[0]
     assert pub == (END, "publish", 3, calc.CALC_VERSION)
     st = dict(sql("SELECT port_code, last_status FROM portwatch_port_status"))
-    assert st["JPHKT"] == "unmapped" and st["CNSHA"] == "ambiguous" and st["JPTYO"] == "ok"
+    assert st["JPHKT"] == st["CNSHA"] == st["SGSIN"] == st["JPTYO"] == "ok" and st["USLGB"] == "alias"
+    assert sql("SELECT portwatch_portid, portwatch_name, match_method FROM portwatch_port_map "
+               "WHERE port_code='SGSIN'")[0] == ("port1201", "Singapore", "manual")
     status, summary = run_summary(sql, "portwatch_collect")
     assert status == "ok" and summary["headline"]["jp5_all_ok"]
     assert sql("SELECT count(*) FROM mpci_job_locks")[0][0] == 0             # lease released

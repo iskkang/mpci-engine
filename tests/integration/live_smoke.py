@@ -59,6 +59,9 @@ def main() -> int:
         results["status"] = conn.execute(
             "SELECT port_code, last_status, coalesce(last_error, ''), data_through::text, coverage_pct "
             "FROM portwatch_port_status ORDER BY 1").fetchall()
+        results["port_map"] = conn.execute(
+            "SELECT port_code, portwatch_portid, portwatch_name, locode, match_method FROM portwatch_port_map "
+            "WHERE is_active ORDER BY 1").fetchall()
         results["mjpi"] = conn.execute(
             "SELECT scope, obs_date::text, mjpi, gate_status, gate_reasons::text FROM mjpi_publication ORDER BY 1").fetchall()
     server.shutdown()

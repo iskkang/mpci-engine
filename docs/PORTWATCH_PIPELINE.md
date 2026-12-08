@@ -47,7 +47,7 @@
 ## 배포 전 필수
 
 1. Supabase SQL Editor 에서 `schema_v8_portwatch_resilience.sql` 실행 (재실행 안전)
-2. 퍼지 매핑으로 쓰던 항만(CNSHA · CNNGB · CNQIN · INNSA · USNYC · USLGB · SGSIN)은 `PORTWATCH_PORT_MAP` 으로 검수된 portid 를 지정하지 않으면 수집 대상에서 빠진다
+2. LOCODE 로 안 잡히는 항만은 `portwatch/manual_map.py` 의 검수 매핑을 쓴다 (CNSHA→Shanghai, CNNGB→Ningbo, CNQIN→Qingdao, INNSA→Nhava Sheva, SGSIN→Singapore, MYPKG→Port Klang, USNYC→New York-New Jersey, JPHKT→Hakata). USLGB 는 USLAX 와 같은 PortWatch 항만(LA-롱비치)이라 따로 수집하지 않는다(`alias:USLAX`). 예전 매핑(예: SGSIN→Serangoon)으로 쌓인 행은 수집 창 안에서 새 portid 로 덮어쓴다
 3. 첫 실행 시 `mjpi_daily` 의 v1 행(결측을 0으로 계산한 행 포함)은 v2 값으로 다시 쓰이고, v1 전용 행은 지워진다
 
 ## 로컬 테스트
