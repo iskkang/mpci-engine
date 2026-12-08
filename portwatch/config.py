@@ -61,7 +61,7 @@ class Settings:
 
     # Collection planning
     mpci_lookback_days: int = 400
-    tail_refresh_days: int = 14                # always re-read the most recent N days
+    tail_refresh_days: int = 45                # always re-read the most recent N days (PortWatch revises ~4 weeks back)
     gap_cooldown_days: int = 7                 # do not re-ask for a confirmed source gap sooner
     max_gap_ranges_per_port: int = 4
     gap_merge_days: int = 31

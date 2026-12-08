@@ -355,3 +355,19 @@ def test_health_ok_on_clean_run(fresh, env):
     run_all(store, mock)
     code, errors, warnings = pipeline_health.evaluate(str(env / "reports"))
     assert code == 0 and errors == [] and warnings == []
+
+
+def test_source_revision_four_weeks_back_is_picked_up(fresh):
+    # Seen in production 2026-12-08: PortWatch revised Osaka 11-07..11-12 (~4 weeks before the newest
+    # day) after they had been stored; a 14-day refresh kept the stale values (MJPI JPOSA 99.8 vs 101.5).
+    store, mock = fresh
+    run_all(store, mock)
+    before = dict(store.publication["JP5"])
+    revised = END - timedelta(days=27)
+    mock.overrides[("port862", revised)] = {"import_container": synthetic("port862", revised)["import_container"] * 1.5}
+    run_all(store, mock)
+    assert store.daily[("JPOSA", revised.isoformat())]["import_container"] == \
+        synthetic("port862", revised)["import_container"] * 1.5
+    after = store.publication["JP5"]
+    assert after["obs_date"] == before["obs_date"] and after["mjpi"] > before["mjpi"]
+    assert after["input_hash"] != before["input_hash"] and after["published_at"] != before["published_at"]

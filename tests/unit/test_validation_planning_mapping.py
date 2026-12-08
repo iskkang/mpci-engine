@@ -92,7 +92,7 @@ def test_malformed_feature():
 
 
 # ── planning ─────────────────────────────────────────────────────────────
-S = Settings()
+S = Settings(tail_refresh_days=14)
 
 
 def days(a, b):

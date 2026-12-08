@@ -2,7 +2,7 @@
 scripts/collect_portwatch.py — PortWatch 일별 데이터 단일 수집 (MPCI + MJPI 공용)
 
   * MPCI 감시 항만과 MJPI 일본 항만을 한 번에, 항만당 한 번만 수집한다.
-  * 이미 저장된 데이터는 다시 받지 않는다 (최근 14일 재확인 + 누락 구간 복구만).
+  * 이미 저장된 데이터는 다시 받지 않는다 (최근 45일 재확인 + 누락 구간 복구만).
   * 한 항만 실패가 전체를 멈추지 않는다. 결과는 portwatch_port_status / mpci_pipeline_runs 에 남는다.
 
 종료 코드
