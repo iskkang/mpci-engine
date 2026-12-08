@@ -88,6 +88,15 @@ END $$;
 REVOKE ALL ON FUNCTION mpci_try_lock(TEXT, TEXT, INTEGER) FROM PUBLIC;
 REVOKE ALL ON FUNCTION mpci_release_lock(TEXT, TEXT) FROM PUBLIC;
 DO $$ BEGIN
+  -- Supabase grants EXECUTE on new functions to anon/authenticated by default; the lock is service-only.
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE EXECUTE ON FUNCTION mpci_try_lock(TEXT, TEXT, INTEGER) FROM anon;
+    REVOKE EXECUTE ON FUNCTION mpci_release_lock(TEXT, TEXT) FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE EXECUTE ON FUNCTION mpci_try_lock(TEXT, TEXT, INTEGER) FROM authenticated;
+    REVOKE EXECUTE ON FUNCTION mpci_release_lock(TEXT, TEXT) FROM authenticated;
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     GRANT EXECUTE ON FUNCTION mpci_try_lock(TEXT, TEXT, INTEGER) TO service_role;
     GRANT EXECUTE ON FUNCTION mpci_release_lock(TEXT, TEXT) TO service_role;
