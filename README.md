@@ -14,6 +14,7 @@
 |------|------|-----------|
 | `collector.py` | AIS WebSocket 수집기 | Railway 24/7 |
 | `scripts/fetch_portwatch.py` | PortWatch 초크포인트 일별 수집 | GitHub Actions (매일 KST 09:00) |
+| `scripts/collect_portwatch.py` → `fetch_portwatch_ports.py` → `mjpi.py` | PortWatch 항만 단일 수집 → MPCI 역사지수 → MJPI ([상세](docs/PORTWATCH_PIPELINE.md)) | GitHub Actions (Collect — Daily) |
 | `scripts/fetch_econdb.py` | EconDB 항만 지표 4시간 수집 | GitHub Actions (매 4시간) |
 | `scripts/anomaly_detector.py` | 이상 감지 + 기준선 갱신 | GitHub Actions (매 2시간) |
 

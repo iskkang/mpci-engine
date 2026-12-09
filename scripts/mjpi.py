@@ -1,232 +1,176 @@
 """
-scripts/mjpi.py — MJPI (MTL Japan Port Activity Index) 산출 + 검증
+scripts/mjpi.py — MJPI (MTL Japan Port Activity Index) 산출 · 공개 게이트 · 검증 (DB 전용)
 
-정의
-  대상   : 대표 지수 JP5 = 東京·横浜·名古屋·大阪·神戸 합계 (川崎는 PortWatch 추정 노이즈가 커서 제외,
-           MLIT 기준 6항 물량의 1% 미만). JP6·항만별은 비교·검증용.
-  원자료 : IMF PortWatch 일별 추정치 — 컨테이너 수출입 물량(import_container+export_container, 톤)
-           과 컨테이너선 입항 수(portcalls_container)
-  산식   : 최근 28일 컨테이너 물량 합계 ÷ 직전 3개 연도 같은 28일 창의 평균 × 100
-           → 100 = 그 시기 평년 수준, 110 = 평년보다 10% 많음 (계절 보정)
-  보조   : 전년 같은 28일 대비 증감률(yoy_pct)
+정의는 portwatch/mjpi_calc.py 참고. 대표 지수 JP5 = 東京·横浜·名古屋·大阪·神戸.
 
-검증 (공개 전 필수)
-  국토교통성 항만조사의 월간 컨테이너 취급량(TEU)과 비교한다.
-  - r_level : 월간 PortWatch 물량 vs MLIT TEU 상관
-  - r_yoy   : 월간 전년동월비끼리의 상관
-  - direction_hit : 전년동월비 방향(증·감) 일치율
-  - mape_nowcast : 직전 12개월 비율로 MLIT TEU를 미리 추정했을 때 평균 오차(%)
-  결과는 mjpi_validation 에 저장. 공개 여부는 이 수치를 보고 사람이 판단한다.
+v2 변경
+  * PortWatch 를 직접 호출하지 않는다 — scripts/collect_portwatch.py 가 MPCI 와 함께 한 번만 수집
+  * 결측 물량을 0 으로 바꾸지 않는다. 28일 창은 모든 항만의 28일이 다 있어야 계산
+  * 공식 공개(mjpi_publication)는 3개 기준연도 + 최신성 게이트 통과 시에만 갱신,
+    미통과 시 마지막 공식값을 유지하고 사유만 기록
+  * 같은 입력이면 같은 결과 — 입력 해시(input_hash)와 산식 버전(calc_version) 기록
+  * 일본 외 항만의 수집 실패와 무관하게 계산 (필요한 일본 항만 데이터만 본다)
 
-주의: PortWatch 물량은 AIS 흘수 기반 추정치(톤)이며 TEU가 아니다. 지수는 수준이 아니라
-      '평년 대비 활동량'만 말한다. 혼잡도와는 다른 지표다.
+검증: 국토교통성 월간 TEU(port_throughput)와 비교해 mjpi_validation 에 날짜별 1행 (재실행해도 중복 없음).
 """
 
+from __future__ import annotations
+
 import logging
-import math
 import os
 import sys
-import time
-from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
-
-import httpx
-from supabase import create_client
+from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from fetch_portwatch_ports import CATALOG_URL, fetch_daily_for_port, upsert_chunks  # noqa: E402
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logging.getLogger("httpx").setLevel(logging.WARNING)
+from portwatch import mjpi_calc as calc  # noqa: E402
+from portwatch.config import ConfigError, Settings  # noqa: E402
+from portwatch.mapping import VERIFIED_METHODS  # noqa: E402
+from portwatch.runtime import (EXIT_FATAL, EXIT_LOCKED, EXIT_OK, Lease, LockLost,  # noqa: E402
+                               LockNotAcquired, default_holder, now_iso, write_report)
+from portwatch.store import SupabaseStore, create_supabase_client  # noqa: E402
+
+JOB = "mjpi"
 log = logging.getLogger("mjpi")
-
-MAJOR6 = ["JPTYO", "JPYOK", "JPKWS", "JPNGO", "JPOSA", "JPUKB"]
-EXTRA = ["JPHKT"]
-HISTORY_START = date(2019, 1, 1)
-WINDOW = 28
-BASE_YEARS = 3
+PUBLICATION_VALUE_FIELDS = ("obs_date", "mjpi", "yoy_pct", "baseline_28d", "cont_volume_28d",
+                            "cont_calls_28d", "baseline_years")
 
 
-def fetch_portids(codes: list[str]) -> dict[str, dict]:
-    """PortWatch 카탈로그에서 LOCODE로 portid 찾기 (일본만 조회)."""
-    params = {"where": "ISO3='JPN'", "outFields": "portid,portname,LOCODE", "f": "json", "resultRecordCount": 2000}
-    r = httpx.get(CATALOG_URL, params=params, timeout=60)
-    r.raise_for_status()
-    found = {}
-    for f in r.json().get("features", []):
-        a = f.get("attributes") or {}
-        for lc in str(a.get("LOCODE") or "").replace(";", ",").split(","):
-            lc = lc.strip().replace(" ", "").upper()
-            if lc in codes and lc not in found:
-                found[lc] = {"portid": a["portid"], "name": a.get("portname")}
-    return found
+def load_inputs(store):
+    port_map = store.load_port_map()
+    verified = {c: str(m["portwatch_portid"]) for c, m in port_map.items()
+                if c in calc.ALL_CODES and m.get("is_active") and m.get("match_method") in VERIFIED_METHODS}
+    raw = store.load_daily(list(verified), calc.HISTORY_START,
+                           "recorded_date,portwatch_portid,import_container,export_container,portcalls_container")
+    daily = {}
+    for code in calc.ALL_CODES:
+        rows = [r for r in raw.get(code, []) if str(r.get("portwatch_portid")) == verified.get(code)]
+        daily[code] = calc.port_series(rows)
+    return daily, verified
 
 
-def sync_daily(sb, codes: list[str]) -> None:
-    ids = fetch_portids(codes)
-    for code in codes:
-        if code not in ids:
-            log.warning("PortWatch 카탈로그에서 %s 를 찾지 못함", code)
-            continue
-        # 이미 저장된 마지막 날짜 이후만 받는다 (첫 실행은 2019년부터)
-        last = sb.table("portwatch_port_daily").select("recorded_date").eq("port_code", code) \
-            .order("recorded_date", desc=True).limit(1).execute().data
-        first = sb.table("portwatch_port_daily").select("recorded_date").eq("port_code", code) \
-            .order("recorded_date").limit(1).execute().data
-        if first and first[0]["recorded_date"] <= HISTORY_START.isoformat() and last:
-            start = date.fromisoformat(last[0]["recorded_date"][:10]) - timedelta(days=14)
-        else:
-            start = HISTORY_START
-        with httpx.Client(timeout=60) as client:
-            rows = fetch_daily_for_port(client, code, ids[code]["portid"], start)
-        for r in rows:  # ArcGIS date는 epoch ms
-            d = r["recorded_date"]
-            if isinstance(d, (int, float)):
-                r["recorded_date"] = datetime.fromtimestamp(d / 1000, tz=timezone.utc).date().isoformat()
-        upsert_chunks(sb, "portwatch_port_daily", rows, "port_code,recorded_date")
-        log.info("%s (%s, %s): %d일치 저장 (%s~)", code, ids[code]["portid"], ids[code]["name"], len(rows), start)
-        time.sleep(0.5)
+def run(store, lease, settings: Settings, today) -> dict:
+    daily, verified = load_inputs(store)
+    try:
+        throughput = store.load_throughput(calc.ALL_CODES)
+        throughput_error = None
+    except Exception as exc:  # validation is advisory; never blocks the index
+        throughput, throughput_error = [], f"{type(exc).__name__}: {exc}"[:200]
+    stamp = now_iso()
+    scopes_report = {}
+    for scope, codes in calc.scopes().items():
+        try:
+            scopes_report[scope] = _run_scope(store, lease, settings, today, scope, codes, daily, verified,
+                                              throughput, throughput_error, stamp)
+        except LockLost:
+            raise
+        except Exception as exc:
+            log.exception("MJPI scope %s failed", scope)
+            scopes_report[scope] = {"codes": codes, "gate": "error", "reasons": [f"{type(exc).__name__}: {exc}"[:300]]}
+
+    head = scopes_report.get(calc.HEADLINE_SCOPE, {})
+    return {"headline": {"scope": calc.HEADLINE_SCOPE, "gate": head.get("gate"), "reasons": head.get("reasons"),
+                         "latest": head.get("latest"), "published": head.get("published"),
+                         "input_hash": head.get("input_hash"), "calc_version": calc.CALC_VERSION},
+            "scopes": scopes_report}
 
 
-def load_daily(sb, codes):
-    out = defaultdict(dict)  # code -> date -> (volume, calls)
-    for code in codes:
-        off = 0
-        while True:
-            part = sb.table("portwatch_port_daily").select("recorded_date,import_container,export_container,portcalls_container") \
-                .eq("port_code", code).gte("recorded_date", HISTORY_START.isoformat()).order("recorded_date") \
-                .range(off, off + 999).execute().data
-            for r in part:
-                vol = (r["import_container"] or 0) + (r["export_container"] or 0)
-                out[code][date.fromisoformat(r["recorded_date"][:10])] = (float(vol), float(r["portcalls_container"] or 0))
-            if len(part) < 1000:
-                break
-            off += 1000
-    return out
+def _run_scope(store, lease, settings, today, scope, codes, daily, verified, throughput, throughput_error, stamp):
+    series = calc.combine(daily, codes)
+    rows = calc.compute_index(series)
+    digest = calc.input_hash(series)
+    published = store.load_publication(scope)
+    gate = calc.evaluate_gate(rows, today=today, published=published,
+                              max_staleness_days=settings.mjpi_max_staleness_days)
+    entry = {"codes": codes, "unmapped": [c for c in codes if c not in verified],
+             "complete_days": len(series), "rows": len(rows), "input_hash": digest,
+             "gate": "publish" if gate.publish else "hold", "reasons": gate.reasons}
+    if rows:
+        out = [{**r, "scope": scope, "calc_version": calc.CALC_VERSION, "updated_at": stamp}
+               for r in rows if r["obs_date"] >= calc.OUTPUT_START.isoformat()]
+        lease.renew()
+        store.upsert_mjpi_daily(out)
+        store.delete_mjpi_other_versions(scope, calc.CALC_VERSION)
+        last = rows[-1]
+        entry["latest"] = {k: last[k] for k in ("obs_date", "mjpi", "yoy_pct", "baseline_years", "is_official")}
+
+    pub = {"scope": scope, "gate_status": "publish" if gate.publish else "hold",
+           "gate_reasons": gate.reasons, "gate_checked_at": stamp,
+           "candidate_obs_date": gate.candidate["obs_date"] if gate.candidate else None,
+           "candidate_mjpi": gate.candidate["mjpi"] if gate.candidate else None}
+    if gate.publish:
+        cand = gate.candidate
+        changed = (not published or str(published.get("obs_date"))[:10] != cand["obs_date"]
+                   or published.get("input_hash") != digest or published.get("mjpi") != cand["mjpi"])
+        pub.update({k: cand[k] for k in PUBLICATION_VALUE_FIELDS})
+        pub.update({"calc_version": calc.CALC_VERSION, "input_hash": digest})
+        if changed:
+            pub["published_at"] = stamp
+    lease.renew()
+    store.upsert_publication(pub)
+    after = store.load_publication(scope) or {}
+    entry["published"] = {"obs_date": after.get("obs_date"), "mjpi": after.get("mjpi"),
+                          "kept_last_known_good": not gate.publish and after.get("mjpi") is not None}
+
+    if series:
+        v = calc.validate_against_mlit(series, throughput, codes, scope)
+        v.update({"validation_date": today.isoformat(), "calc_version": calc.CALC_VERSION,
+                  "input_hash": digest, "run_at": stamp})
+        if throughput_error:
+            v.setdefault("details", {})["throughput_error"] = throughput_error
+        store.upsert_validation(v)
+        entry["validation"] = {k: v.get(k) for k in ("n_months", "r_level", "r_yoy", "direction_hit", "mape_nowcast")}
+    log.info("MJPI %-6s latest=%s gate=%s %s published=%s", scope, entry.get("latest"), entry["gate"],
+             ",".join(gate.reasons), entry["published"])
+    return entry
 
 
-def combine(daily, codes):
-    days = sorted(set.intersection(*[set(daily[c]) for c in codes])) if all(daily[c] for c in codes) else []
-    return {d: (sum(daily[c][d][0] for c in codes), sum(daily[c][d][1] for c in codes)) for d in days}
-
-
-def compute_index(series: dict) -> list[dict]:
-    days = sorted(series)
-    if not days:
-        return []
-    have = set(days)
-    roll = {}
-    for d in days:
-        win = [d - timedelta(days=i) for i in range(WINDOW)]
-        if all(w in have for w in win):
-            roll[d] = (sum(series[w][0] for w in win), sum(series[w][1] for w in win))
-    out = []
-    for d, (vol, calls) in roll.items():
-        base = []
-        for k in range(1, BASE_YEARS + 1):
-            try:
-                past = d.replace(year=d.year - k)
-            except ValueError:  # 2월 29일
-                past = d.replace(year=d.year - k, day=28)
-            if past in roll:
-                base.append(roll[past][0])
-        prev = roll.get(d.replace(year=d.year - 1) if not (d.month == 2 and d.day == 29) else d.replace(year=d.year - 1, day=28))
-        out.append({
-            "obs_date": d.isoformat(), "cont_volume_28d": round(vol, 1), "cont_calls_28d": calls,
-            "baseline_28d": round(sum(base) / len(base), 1) if base else None,
-            "mjpi": round(vol / (sum(base) / len(base)) * 100, 1) if base and sum(base) > 0 else None,
-            "yoy_pct": round((vol / prev[0] - 1) * 100, 1) if prev and prev[0] > 0 else None,
-            "baseline_years": len(base),
-        })
-    return out
-
-
-def corr(a, b):
-    n = len(a)
-    if n < 6:
-        return None
-    ma, mb = sum(a) / n, sum(b) / n
-    va = math.sqrt(sum((x - ma) ** 2 for x in a))
-    vb = math.sqrt(sum((y - mb) ** 2 for y in b))
-    return round(sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (va * vb), 3) if va and vb else None
-
-
-def validate(sb, daily, scope, codes) -> dict:
-    # PortWatch 월합계
-    pw = defaultdict(float)
-    days_in = defaultdict(int)
-    comb = combine(daily, codes)
-    for d, (vol, _) in comb.items():
-        pw[(d.year, d.month)] += vol
-        days_in[(d.year, d.month)] += 1
-    # MLIT 월간 TEU (항만별 합계)
-    ml = defaultdict(float)
-    cnt = defaultdict(int)
-    rows = sb.table("port_throughput").select("port_code,year,month,teu").in_("port_code", codes).execute().data
-    for r in rows:
-        if r["teu"] is not None:
-            ml[(r["year"], r["month"])] += float(r["teu"])
-            cnt[(r["year"], r["month"])] += 1
-    months = sorted(m for m in ml if cnt[m] == len(codes) and m in pw
-                    and days_in[m] >= 28)  # 해당 월의 모든 항만 MLIT값 + PortWatch 거의 전일
-    if len(months) < 12:
-        return {"scope": scope, "n_months": len(months), "details": {"note": "검증 기간 부족"}}
-    lv_pw = [pw[m] for m in months]
-    lv_ml = [ml[m] for m in months]
-    yoy = [((pw[m] / pw[(m[0] - 1, m[1])] - 1) * 100, (ml[m] / ml[(m[0] - 1, m[1])] - 1) * 100)
-           for m in months if (m[0] - 1, m[1]) in pw and (m[0] - 1, m[1]) in ml and (m[0] - 1, m[1]) in months]
-    hits = [1 if (a > 0) == (b > 0) else 0 for a, b in yoy]
-    # nowcast: 직전 12개월 TEU/물량 비율의 중앙값 × 이번 달 물량
-    errs, sample = [], []
-    for i, m in enumerate(months):
-        prior = months[max(0, i - 12):i]
-        if len(prior) < 6:
-            continue
-        ratios = sorted(ml[p] / pw[p] for p in prior if pw[p] > 0)
-        k = ratios[len(ratios) // 2]
-        est = pw[m] * k
-        errs.append(abs(est - ml[m]) / ml[m] * 100)
-        sample.append({"month": f"{m[0]}-{m[1]:02d}", "mlit_teu": round(ml[m]), "nowcast_teu": round(est)})
-    res = {
-        "scope": scope, "n_months": len(months),
-        "r_level": corr(lv_pw, lv_ml),
-        "r_yoy": corr([a for a, _ in yoy], [b for _, b in yoy]) if len(yoy) >= 6 else None,
-        "direction_hit": round(sum(hits) / len(hits), 3) if hits else None,
-        "mape_nowcast": round(sum(errs) / len(errs), 2) if errs else None,
-        "details": {"months": f"{months[0][0]}-{months[0][1]:02d}..{months[-1][0]}-{months[-1][1]:02d}",
-                    "n_yoy": len(yoy), "nowcast_last6": sample[-6:]},
-    }
-    log.info("검증 %-6s n=%d r_level=%s r_yoy=%s 방향일치=%s nowcast MAPE=%s%%", scope, res["n_months"],
-             res["r_level"], res["r_yoy"], res["direction_hit"], res["mape_nowcast"])
-    return res
-
-
-def main() -> int:
-    sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
-    codes = MAJOR6 + EXTRA
-    sync_daily(sb, codes)
-    daily = load_daily(sb, codes)
-
-    scopes = {"JP6": MAJOR6,
-              # 검증용 비교: 川崎 제외(소형·추정 노이즈), 東京+横浜 합산(도쿄만 내 귀속 혼선 확인)
-              "JP5": [c for c in MAJOR6 if c != "JPKWS"], "KEIHIN": ["JPTYO", "JPYOK"],
-              **{c: [c] for c in codes}}
-    for scope, cs in scopes.items():
-        series = combine(daily, cs) if all(daily[c] for c in cs) else {}
-        idx = compute_index(series)
-        if not idx:
-            log.warning("%s: 지수 산출 불가(데이터 없음)", scope)
-            continue
-        now = datetime.now(timezone.utc).isoformat()
-        rows = [{**r, "scope": scope, "updated_at": now} for r in idx if r["obs_date"] >= "2020-01-01"]
-        upsert_chunks(sb, "mjpi_daily", rows, "scope,obs_date")
-        last = max(idx, key=lambda r: r["obs_date"])
-        log.info("MJPI %-6s %s = %s (전년비 %s%%, 기준 %s년)", scope, last["obs_date"], last["mjpi"], last["yoy_pct"], last["baseline_years"])
-        v = validate(sb, daily, scope, cs)
-        sb.table("mjpi_validation").insert(v).execute()
-    return 0
+def main(*, store=None, today=None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        settings = Settings.from_env()
+    except ConfigError as exc:
+        log.error("configuration error: %s", exc)
+        return EXIT_FATAL
+    today = today or datetime.now(timezone.utc).date()
+    try:
+        store = store or SupabaseStore(create_supabase_client())
+    except Exception:
+        log.exception("cannot create database client")
+        return EXIT_FATAL
+    holder = default_holder()
+    lease = Lease(store, settings.lock_ttl_seconds, holder=holder)
+    try:
+        lease.acquire()
+    except LockNotAcquired as exc:
+        log.error("%s; exiting without changes", exc)
+        return EXIT_LOCKED
+    run_id = None
+    try:
+        run_id = store.start_run(JOB, holder)
+    except Exception:
+        log.exception("could not record run start (continuing)")
+    status, code, report = "failed", EXIT_FATAL, {"headline": {"status": "failed"}}
+    try:
+        report = run(store, lease, settings, today)
+        status = "ok" if report["headline"]["gate"] == "publish" else "held"
+        report["headline"]["status"] = status
+        code = EXIT_OK
+    except LockLost as exc:
+        log.error("%s", exc)
+        status, code = "lock_lost", EXIT_LOCKED
+    except Exception:
+        log.exception("MJPI aborted")
+    finally:
+        try:
+            store.finish_run(run_id, status, report)
+        except Exception:
+            log.exception("could not record run result")
+        write_report(JOB, report)
+        lease.release()
+    return code
 
 
 if __name__ == "__main__":

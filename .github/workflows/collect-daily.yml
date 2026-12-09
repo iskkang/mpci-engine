@@ -4,7 +4,7 @@ name: Collect — Daily
 # 4개 데이터 수집 잡 병렬 → 완료 후 anomaly detection 순서로 실행
 #
 # 병렬 잡:
-#   portwatch     — PortWatch 지수 + 항만별 AIS 보완
+#   portwatch     — PortWatch 해협 + 항만 일별 단일 수집 → MPCI 역사지수 → MJPI → 상태 판정
 #   econdb-meta   — EconDB region 지표 + Top-20 스냅샷
 #   chokepoints   — EconDB 해협 + ShipFinder Hormuz (독립 실패 허용)
 # 직렬 (anomaly):
@@ -20,36 +20,52 @@ jobs:
   portwatch:
     name: PortWatch Daily
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    # One writer at a time for PortWatch-derived tables (schedule, manual runs and re-runs queue up).
+    # The scripts additionally hold a database lease (mpci_try_lock), so local runs cannot collide either.
+    concurrency:
+      group: portwatch-pipeline-writes
+      cancel-in-progress: false
+    env:
+      SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      MPCI_RUN_KEY:         ${{ github.run_id }}-${{ github.run_attempt }}
+      MPCI_REPORT_DIR:      ${{ github.workspace }}/pipeline-reports
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
       - run: pip install -r requirements.txt
-      - name: PortWatch 지수
+      - name: PortWatch 지수 (해협)
         run: python scripts/fetch_portwatch.py
-        env:
-          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
       # Railway(AIS 수집기·API) 중단 후: 항만 기본 행 + EconDB 현재지수를 여기서 만든다.
-      # 다음 단계(PortWatch 항만별)가 이 값과 합쳐 final_mpci 를 계산한다.
       - name: MPCI EconDB 현재지수
+        if: ${{ !cancelled() }}
         run: python scripts/compute_mpci.py
+      # PortWatch 일별 데이터는 여기서 한 번만 받는다 (MPCI 감시 항만 + MJPI 일본 항만, 항만당 1회).
+      # 일부 항만 실패는 이 단계를 멈추지 않는다 — 결과는 리포트와 portwatch_port_status 에 남는다.
+      - name: PortWatch 수집 (MPCI·MJPI 공용)
+        id: collect
+        if: ${{ !cancelled() }}
+        run: python scripts/collect_portwatch.py
         env:
-          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-      - name: PortWatch 항만별
-        run: python scripts/fetch_portwatch_ports.py
-        env:
-          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           PORTWATCH_PORT_MAP:   ${{ secrets.PORTWATCH_PORT_MAP }}
-      # MJPI: 일본 주요 6항 활동 지수 (PortWatch 일별 → 평년 대비) + 국토교통성 월간 TEU로 검증
+      # 아래 두 단계는 DB만 읽는다. 데이터가 불완전한 항만·지수는 마지막 정상값을 유지한다.
+      - name: MPCI PortWatch 역사지수
+        if: ${{ !cancelled() }}
+        run: python scripts/fetch_portwatch_ports.py
       - name: MJPI 일본 항만 활동 지수
+        if: ${{ !cancelled() }}
         run: python scripts/mjpi.py
-        env:
-          SUPABASE_URL:         https://hmgbvqczmyjixkqbruzp.supabase.co
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      - name: 파이프라인 상태 판정
+        if: ${{ always() }}
+        run: python scripts/pipeline_health.py
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: portwatch-pipeline-reports
+          path: pipeline-reports/
+          retention-days: 30
 
   econdb-meta:
     name: EconDB Region Metrics
