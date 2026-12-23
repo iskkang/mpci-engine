@@ -322,6 +322,12 @@ def run_collection(store, client: PortWatchClient, *, settings: Settings, today:
                             error_kind="not_attempted",
                             error=("circuit open" if client.circuit_open else "time budget exhausted")
                             + "; port not attempted this run")
+            prev_through = (status_rows.get(target.port_code) or {}).get("data_through")
+            if prev_through:
+                try:
+                    o.data_through = normalize_obs_date(prev_through)
+                except Exception:  # unreadable stored value: leave unknown
+                    pass
         else:
             o = collect_port(store, client, target, res, settings, today, lease)
         outcomes.append(o)
@@ -337,7 +343,9 @@ def run_collection(store, client: PortWatchClient, *, settings: Settings, today:
         except Exception:
             log.exception("could not record status for %s", o.port_code)
 
-    return summarize(outcomes, targets, client)
+    report = summarize(outcomes, targets, client)
+    report["headline"]["as_of"] = today.isoformat()
+    return report
 
 
 COLLECTION_FAILURES = ("failed", "partial", "mapping_conflict", "no_data")
@@ -364,7 +372,8 @@ def summarize(outcomes: list[PortOutcome], targets: list[Target], client: PortWa
     return {
         "headline": headline,
         "failed_ports": [{"port": o.port_code, "status": o.status, "kind": o.error_kind, "error": o.error,
-                          "consumers": by[o.port_code].consumers} for o in failed],
+                          "consumers": by[o.port_code].consumers,
+                          "data_through": o.data_through.isoformat() if o.data_through else None} for o in failed],
         "configuration_issues": [{"port": o.port_code, "status": o.status, "reason": o.error} for o in config],
         "jp5_status": jp5,
         "request_stats": client.stats.as_dict(),

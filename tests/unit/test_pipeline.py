@@ -4,6 +4,8 @@ PostgREST in tests/integration."""
 
 from datetime import date, timedelta
 
+import json
+
 import httpx
 import pytest
 
@@ -371,3 +373,39 @@ def test_source_revision_four_weeks_back_is_picked_up(fresh):
     after = store.publication["JP5"]
     assert after["obs_date"] == before["obs_date"] and after["mjpi"] > before["mjpi"]
     assert after["input_hash"] != before["input_hash"] and after["published_at"] != before["published_at"]
+
+
+# ── source throttling (PortWatch JSON 429) ──────────────────────────────
+def test_source_rate_limit_on_fresh_data_is_a_warning_not_a_failure(fresh, env):
+    store, mock = fresh
+    run_all(store, mock)
+    mock.persistent_faults["daily:port1305"] = {"type": "json429", "detail": "Too many requests."}
+    codes, _ = run_all(store, mock, today=TODAY + timedelta(days=1))
+    assert codes == (0, 0, 0)
+    rep = last_report(store, "portwatch_collect")
+    assert any(f["port"] == "JPTYO" and f["kind"] == "rate_limited" for f in rep["failed_ports"])
+    code, errors, warnings = pipeline_health.evaluate(str(env / "reports"))
+    assert code == 0 and not errors
+    assert any("JPTYO" in w and "throttled" in w for w in warnings)
+
+
+def test_source_rate_limit_past_staleness_limit_still_fails(fresh, env):
+    store, mock = fresh
+    run_all(store, mock)
+    mock.persistent_faults["daily:port1305"] = {"type": "json429", "detail": "Too many requests."}
+    run_all(store, mock, today=TODAY + timedelta(days=30))
+    code, errors, _ = pipeline_health.evaluate(str(env / "reports"))
+    assert code == 1 and any("JPTYO" in e for e in errors)
+
+
+def test_non_throttle_failure_still_fails(tmp_path):
+    rep = tmp_path / "r"
+    rep.mkdir()
+    (rep / "portwatch_collect.json").write_text(json.dumps({
+        "headline": {"status": "partial", "as_of": "2026-12-22"},
+        "failed_ports": [{"port": "NLRTM", "status": "failed", "kind": "transient", "error": "HTTP 503",
+                          "data_through": "2026-12-11"}]}))
+    (rep / "mpci_portwatch_index.json").write_text(json.dumps({"headline": {"status": "ok"}}))
+    (rep / "mjpi.json").write_text(json.dumps({"headline": {"status": "ok"}}))
+    code, errors, _ = pipeline_health.evaluate(str(rep))
+    assert code == 1 and any("NLRTM" in e for e in errors)
